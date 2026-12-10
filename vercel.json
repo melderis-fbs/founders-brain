@@ -1,0 +1,5 @@
+{
+  "crons": [
+    { "path": "/api/avisos/cierres", "schedule": "0 12 * * *" }
+  ]
+}

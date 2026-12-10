@@ -183,6 +183,25 @@ El caso más común al publicar: **usar la conexión directa en vez del pooler**
 La directa (`db.PROYECTO.supabase.co`, puerto 5432) va sólo por IPv6 y desde
 Vercel no se llega.
 
+## El aviso de cierre, en Slack
+
+Todos los días a las 9 de Buenos Aires, una tarea de Vercel (`vercel.json`)
+llama a `/api/avisos/cierres`, que manda a un canal de Slack los clientes cuyo
+programa termina ese día. La fecha es la misma que muestra la ficha: el fin
+previsto si alguien lo escribió y, si no, el inicio más los meses. Si es
+calculada, el mensaje lo dice.
+
+- Si un día la tarea no corre, al día siguiente avisa lo que quedó pendiente
+  (hasta 7 días para atrás), diciendo que es atrasado.
+- Cada aviso se anota en `avisos_enviados`, así que un reintento no lo repite. Si
+  Slack falla, no se anota nada y se reintenta en la próxima corrida.
+- Los clientes de baja o finalizados no avisan.
+
+Para prenderlo, en Vercel → Settings → Environment Variables cargá
+`CRON_SECRET` (un texto largo al azar) y `SLACK_WEBHOOK_CIERRES` (Slack → Apps →
+Incoming Webhooks → elegir el canal). Después corré la migración `0022` y
+volvé a desplegar.
+
 ## La comparación: dónde está y dónde tendría que estar
 
 `src/lib/hitos.ts` tiene el catálogo del método —los doce hitos con su semana,
