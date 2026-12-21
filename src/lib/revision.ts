@@ -73,6 +73,12 @@ export const ESQUEMA_ESPERADO: {
   },
   { migracion: '0020_la_temperatura.sql', tablas: ['temperaturas'], columnas: [] },
   { migracion: '0021_las_ocho_del_equipo.sql', tablas: [], columnas: [['consultoras', 'del_equipo']] },
+  {
+    migracion: '0023_entradas_desde_ghl.sql',
+    tablas: ['entradas_ghl'],
+    columnas: [['clientes', 'ghl_contacto_id'], ['consultoras', 'alias']],
+    restricciones: [['documentos', "'ghl'"], ['campo_origen', "'ghl'"]],
+  },
 ]
 
 /**
