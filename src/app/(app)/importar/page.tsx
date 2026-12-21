@@ -1,6 +1,8 @@
 import Link from 'next/link'
 import { filas } from '@/lib/db'
+import { ultimasEntradas, type EntradaGhl } from '@/lib/desde-ghl'
 import { columnasQueSeEntienden } from '@/lib/importar/plantilla'
+import { quienMira } from '@/lib/quien-mira'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,6 +17,11 @@ export default async function Importar({ searchParams }: { searchParams: Promise
   )
 
   const columnas = columnasQueSeEntienden()
+
+  // Lo que llegó de GHL nombra clientes de todas las consultoras: lo ve quien
+  // administra, igual que el resto de esta pantalla en el menú.
+  const quien = await quienMira()
+  const desdeGhl = quien?.usuario.rol === 'admin' ? await entradasDeGhl() : null
 
   return (
     <>
@@ -68,6 +75,8 @@ export default async function Importar({ searchParams }: { searchParams: Promise
         </section>
       </div>
 
+      {desdeGhl ? <LoQueLlegoDeGhl entradas={desdeGhl} /> : null}
+
       <h2 style={{ marginTop: 28 }}>Importaciones anteriores</h2>
       {anteriores.length === 0 ? (
         <div className="tarjeta"><p className="apagado" style={{ margin: 0 }}>Todavía no se importó nada.</p></div>
@@ -99,6 +108,78 @@ export default async function Importar({ searchParams }: { searchParams: Promise
                       : i.filas_omitidas > 0 ? <span className="falta">{i.filas_omitidas}</span> : 0}
                   </td>
                   <td><Link href={`/importar/${i.id}`}>ver el reporte</Link></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
+}
+
+/**
+ * Las entradas de GHL, o por qué no se pueden mostrar.
+ *
+ * Si la migración todavía no corrió, la tabla no existe: la pantalla tiene que
+ * seguir sirviendo para importar la planilla y decir qué falta, no romperse.
+ */
+async function entradasDeGhl(): Promise<EntradaGhl[] | { falta: string }> {
+  try {
+    return await ultimasEntradas(30)
+  } catch (error) {
+    const codigo = (error as { code?: string }).code
+    if (codigo === '42P01' || codigo === '42703') return { falta: 'Falta correr la migración 0023' }
+    throw error
+  }
+}
+
+const ETIQUETA_RESULTADO: Record<EntradaGhl['resultado'], string> = {
+  nuevo: 'ficha nueva',
+  actualizado: 'actualizada',
+  sin_cambios: 'sin cambios',
+  revisar: 'para revisar',
+  error: 'error',
+}
+
+function LoQueLlegoDeGhl({ entradas }: { entradas: EntradaGhl[] | { falta: string } }) {
+  return (
+    <>
+      <h2 style={{ marginTop: 28 }}>Lo que llegó de GHL</h2>
+      {'falta' in entradas ? (
+        <div className="tarjeta"><p className="falta" style={{ margin: 0 }}>{entradas.falta}</p></div>
+      ) : entradas.length === 0 ? (
+        <div className="tarjeta"><p className="apagado" style={{ margin: 0 }}>Todavía no llegó ningún aviso de GHL.</p></div>
+      ) : (
+        <div className="tabla-marco">
+          <table>
+            <thead>
+              <tr>
+                <th>Cuándo</th>
+                <th>Aviso</th>
+                <th>Cliente</th>
+                <th>Resultado</th>
+                <th>Motivo</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entradas.map((e) => (
+                <tr key={e.id}>
+                  {/* En hora de Argentina: el servidor está en UTC, y «llegó a las
+                      2 de la mañana» de algo que llegó a las 23 confunde. */}
+                  <td>{new Date(e.creado_en).toLocaleString('es-AR', { timeZone: 'America/Argentina/Cordoba' })}</td>
+                  <td>{e.evento ?? '—'}</td>
+                  <td>
+                    {e.cliente_id
+                      ? <Link href={`/clientes/${e.cliente_id}`}>{e.nombre ?? `cliente ${e.cliente_id}`}</Link>
+                      : e.nombre ?? e.email ?? '—'}
+                  </td>
+                  <td>
+                    {e.resultado === 'revisar' || e.resultado === 'error'
+                      ? <span className="falta">{ETIQUETA_RESULTADO[e.resultado]}</span>
+                      : ETIQUETA_RESULTADO[e.resultado]}
+                  </td>
+                  <td className="mini">{e.motivo ?? ''}</td>
                 </tr>
               ))}
             </tbody>

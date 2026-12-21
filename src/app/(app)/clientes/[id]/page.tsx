@@ -97,6 +97,7 @@ function deDonde(origen: OrigenDeCampo | undefined): string | undefined {
   const cuando = new Date(origen.actualizado_en).toLocaleDateString('es-AR')
   if (origen.origen === 'persona') return `Corregido a mano en la ficha, el ${cuando}`
   if (origen.origen === 'documento') return `Salió de un documento, el ${cuando}${origen.cita ? ` · «${origen.cita}»` : ''}`
+  if (origen.origen === 'ghl') return `Llegó de GHL, el ${cuando}`
   return `Vino de la planilla, el ${cuando}`
 }
 

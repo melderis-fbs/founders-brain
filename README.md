@@ -383,6 +383,31 @@ sirve para algo concreto: cuando la planilla cambia un dato que alguien había
 corregido a mano, la planilla manda —es la fuente— pero **el reporte lo dice**,
 fila por fila, en vez de hacerlo en silencio.
 
+## Lo que llega solo desde GHL
+
+Cuando un cliente entra al pipeline, GHL manda dos avisos por webhook a
+`POST /api/ghl`: el formulario de onboarding (`?evento=onboarding`) y la
+consultora que se le asigna (`?evento=asignacion`). Así la consultora llega a la
+primera sesión con la información, en vez de esperar a que Ops cargue la ficha
+al final.
+
+- **No pisa nada.** Si la ficha ya existe, sólo completa email, teléfono y país
+  si están vacíos. Lo cargado por una persona se queda.
+- **La regla 3 rige igual.** Busca la ficha por el id de contacto de GHL, después
+  por email y después por el nombre exacto. Un nombre que sólo se parece no crea
+  nada: queda «para revisar», con el motivo y contra qué ficha choca.
+- **Las consultoras no se crean.** Se buscan por nombre o por sus `alias` (Kathe,
+  Romi, Cata…). Un nombre desconocido queda para revisar: se da de alta en
+  «El equipo» o se le agrega el alias.
+- **Todo queda anotado.** Cada aviso, con el cuerpo tal como llegó, va a
+  `entradas_ghl` y se ve en Importar, en «Lo que llegó de GHL». Lo que quedó para
+  revisar o falló avisa en Slack si está `BRAIN_AVISOS_SLACK_URL`.
+
+El endpoint responde 200 aunque el aviso quede para revisar: reintentarlo no lo
+arregla. Sólo devuelve 500 si no pudo hablar con la base, para que GHL reintente.
+El id de GHL va en `ghl_contacto_id`, aparte de `ref_externa`, que es el
+`id_cliente` de la planilla y se reescribe en cada importación.
+
 ## Lo que todavía no está
 
 Paso (cargar documentos y completar campos desde los documentos), 3 (la

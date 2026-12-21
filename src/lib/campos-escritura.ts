@@ -32,7 +32,7 @@ export const ALIAS_TABLA = {
   cliente_venta: 'vt',
 } as const
 
-export type Origen = 'planilla' | 'persona' | 'documento'
+export type Origen = 'planilla' | 'persona' | 'documento' | 'ghl'
 
 /** Lee una celda o un campo del formulario según el tipo del campo. */
 export function leerCampo(campo: Campo, bruto: unknown): Lectura<unknown> {
