@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { fila, filas, pool } from './db'
-import { hoyEnArgentina, leerAviso, procesarAviso, textoDelFormulario } from './desde-ghl'
+import { enlaceAGhl, hoyEnArgentina, leerAviso, procesarAviso, textoDelFormulario } from './desde-ghl'
+import type { LecturaDeSurvey } from './ghl-survey'
 
 /**
  * Un aviso como los que manda el webhook de un workflow de GHL: el contacto en
@@ -81,11 +82,25 @@ describe('leer el aviso', () => {
   })
 })
 
+describe('el ruido de GHL', () => {
+  it('la cookie de Facebook y el navegador no entran aunque vengan como campo con nombre', () => {
+    const aviso = leerAviso({
+      contact_id: 'x', 'Cookie FB': 'fb.1.1771251461019.64532232248525903',
+      'Navegador': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', '¿Qué vendés?': 'Clases',
+    }, 'onboarding')
+    expect(aviso.respuestas).toEqual([['¿Qué vendés?', 'Clases']])
+  })
+
+  it('lo que manda el workflow en Custom Data queda aparte, para sumarlo al formulario de Survey', () => {
+    expect(leerAviso(AVISO_REAL, null).delWorkflow).toEqual([['programa', 'M1']])
+  })
+})
+
 describe('el formulario como documento', () => {
   it('arriba quién es, y cada pregunta con su respuesta en un bloque', () => {
     const texto = textoDelFormulario({
       evento: 'onboarding', contactoId: 'x', nombre: 'Lucía Pérez', email: 'l@e.com', telefono: null, pais: 'AR',
-      consultora: null, respuestas: [['¿Qué vendés?', 'Clases'], ['Equipo', '0']],
+      consultora: null, respuestas: [['¿Qué vendés?', 'Clases'], ['Equipo', '0']], delWorkflow: [],
     })
     expect(texto).toBe(
       'Formulario de onboarding — Lucía Pérez\nEmail: l@e.com\nPaís: AR\n\n¿Qué vendés?\nClases\n\nEquipo\n0',
@@ -214,5 +229,63 @@ prueba('el aviso contra la base', () => {
     expect(r.resultado).toBe('error')
     expect(await cuantos('clientes')).toBe(0)
     expect(await cuantos('entradas_ghl')).toBe(1)
+  })
+})
+
+prueba('el formulario desde Survey', () => {
+  beforeEach(async () => {
+    await pool().query('truncate clientes, consultoras, entradas_ghl restart identity cascade')
+    await pool().query(
+      `insert into consultoras (nombre, nombre_pleg, del_equipo, alias) values ('Kathering', 'kathering', true, array['kathe'])`,
+    )
+  })
+
+  const deSurvey = async (): Promise<LecturaDeSurvey> => ({
+    ok: true, enviadoEn: '2026-12-21T20:15:35Z',
+    respuestas: [['¿A qué te dedicás hoy?', 'Soy entrenadora.'], ['¿Cuántas personas trabajan con vos?', '0']],
+  })
+
+  it('el documento lleva sólo lo de Survey, más lo que mandó el workflow, y no el ruido del contacto', async () => {
+    const r = await procesarAviso(
+      { ...AVISO_REAL, 'Respuesta de iClosed': 'Agenda llamada' }, 'onboarding', { formulario: deSurvey },
+    )
+    expect(r.resultado).toBe('nuevo')
+    expect(r.documentoId).not.toBeNull()
+    const doc = await fila<{ texto: string }>('select texto from documentos where id = $1', [r.documentoId])
+    expect(doc!.texto).toContain('¿A qué te dedicás hoy?\nSoy entrenadora.')
+    expect(doc!.texto).toContain('programa\nM1')
+    expect(doc!.texto).not.toContain('iClosed')
+    expect(doc!.texto).not.toContain('Estudio Pérez')
+  })
+
+  it('si Survey no contesta, se guarda lo del webhook y se dice por qué', async () => {
+    const r = await procesarAviso(AVISO_REAL, 'onboarding', {
+      formulario: async () => ({ ok: false, motivo: 'GHL contestó 500' }),
+    })
+    expect(r.resultado).toBe('nuevo')
+    expect(r.motivo).toContain('No se pudo leer el formulario de Survey (GHL contestó 500)')
+    const doc = await fila<{ texto: string }>('select texto from documentos where id = $1', [r.documentoId])
+    expect(doc!.texto).toContain('Estudio Pérez')
+  })
+
+  it('la asignación no va a buscar a Survey', async () => {
+    let llamadas = 0
+    await procesarAviso({ contact_id: 'c-1', full_name: 'Ana Gil', customData: { consultora: 'Kathe' } }, 'asignacion', {
+      formulario: async () => { llamadas++; return null },
+    })
+    expect(llamadas).toBe(0)
+  })
+
+  it('el mismo formulario otra vez no devuelve documento nuevo: no se vuelve a leer con el modelo', async () => {
+    await procesarAviso(AVISO_REAL, 'onboarding', { formulario: deSurvey })
+    const otra = await procesarAviso(AVISO_REAL, 'onboarding', { formulario: deSurvey })
+    expect(otra.documentoId).toBeNull()
+  })
+
+  it('la ficha tiene el link al contacto en GHL, con la subcuenta del aviso', async () => {
+    const r = await procesarAviso(AVISO_REAL, 'onboarding', { formulario: deSurvey })
+    expect(await enlaceAGhl(r.clienteId!)).toBe(
+      'https://app.gohighlevel.com/v2/location/x7nYndpXUc1dmpunATsZ/contacts/detail/aB3dE5fG7hJ9kL1mN2pQ',
+    )
   })
 })
