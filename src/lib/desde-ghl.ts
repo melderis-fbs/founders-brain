@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg'
 import { anotarCambios, anotarOrigen } from './campos-escritura'
 import { enTransaccion, escribir, escribirDevolviendo, fila, filas } from './db'
 import { clave as claveDeNombre, plegado, vacio } from './texto'
+import type { LecturaDeSurvey } from './ghl-survey'
 
 /**
  * Lo que llega solo desde GHL: el formulario de onboarding de cada cliente
@@ -37,6 +38,12 @@ export type Aviso = {
   consultora: string | null
   /** Pregunta y respuesta, en el orden en que llegaron. Sólo las que tienen algo. */
   respuestas: [string, string][]
+  /**
+   * Las que mandó el propio workflow en Custom Data (el programa, por ejemplo).
+   * Se guardan aparte porque, cuando el formulario se lee de Survey, éstas se
+   * suman: no están en Survey y alguien las configuró a propósito.
+   */
+  delWorkflow: [string, string][]
 }
 
 /**
@@ -60,6 +67,13 @@ const PREFIJOS_TECNICOS = ['utm_', 'fb_', 'gclid', 'ga_']
 
 /** Las que manda el propio workflow para decirle algo a la aplicación, no al expediente. */
 const CLAVES_DE_CONTROL = new Set(['evento', 'consultora'])
+
+/**
+ * Valores que delatan un dato técnico aunque la clave tenga nombre de pregunta:
+ * la cookie de Facebook (fb.1.…) y el navegador (Mozilla/5.0 …) llegan como
+ * campos personalizados del contacto.
+ */
+const VALOR_TECNICO = [/^fb\.\d+\.\d+/, /^Mozilla\/\d/]
 
 function normalizarClave(clave: string): string {
   return clave.trim().toLowerCase().replace(/[\s-]+/g, '_')
@@ -134,21 +148,23 @@ export function leerAviso(cuerpo: unknown, eventoDeLaUrl: string | null): Aviso 
 
   const respuestas: [string, string][] = []
   const vistas = new Set<string>()
-  const juntar = (lugar: Record<string, unknown>, descartar: (clave: string) => boolean) => {
+  const delWorkflow: [string, string][] = []
+  const juntar = (lugar: Record<string, unknown>, descartar: (clave: string) => boolean, aparte?: [string, string][]) => {
     for (const [pregunta, valor] of Object.entries(lugar)) {
       if (descartar(pregunta)) continue
       const respuesta = aTexto(valor)
-      if (respuesta === null) continue
+      if (respuesta === null || VALOR_TECNICO.some((r) => r.test(respuesta))) continue
       // La misma pregunta puede venir en la raíz y en customData: se queda la
       // primera, para no escribirla dos veces en el formulario.
       const p = plegado(pregunta)
       if (p === '' || vistas.has(p)) continue
       vistas.add(p)
       respuestas.push([pregunta.trim(), respuesta])
+      aparte?.push([pregunta.trim(), respuesta])
     }
   }
   juntar(raiz, esTecnica)
-  juntar(datos, (k) => esTecnica(k) || CLAVES_DE_CONTROL.has(normalizarClave(k)))
+  juntar(datos, (k) => esTecnica(k) || CLAVES_DE_CONTROL.has(normalizarClave(k)), delWorkflow)
   juntar(contacto, esTecnica)
 
   const evento = (eventoDeLaUrl && eventoDeLaUrl.trim() !== '' ? eventoDeLaUrl : primero([datos, raiz], ['evento']))
@@ -163,6 +179,7 @@ export function leerAviso(cuerpo: unknown, eventoDeLaUrl: string | null): Aviso 
     pais: primero(lugares, ['country']),
     consultora: primero([datos, raiz, contacto], ['consultora']),
     respuestas,
+    delWorkflow,
   }
 }
 
@@ -332,20 +349,21 @@ async function completarFicha(cli: PoolClient, ficha: Ficha, aviso: Aviso): Prom
  * workflow— no deja dos documentos (regla 7). Si el texto cambió, sí entra
  * como uno nuevo: el cliente lo volvió a llenar, y la versión vieja se queda.
  */
-async function guardarFormulario(cli: PoolClient, clienteId: number, aviso: Aviso): Promise<boolean> {
+/** Devuelve el id del documento nuevo, o null si ya estaba igual. */
+async function guardarFormulario(cli: PoolClient, clienteId: number, aviso: Aviso): Promise<number | null> {
   const texto = textoDelFormulario(aviso)
   const archivo = `ghl-onboarding-${aviso.contactoId}`
   const igual = await fila<{ id: number }>(
     'select id from documentos where cliente_id = $1 and archivo_nombre = $2 and texto = $3 limit 1',
     [clienteId, archivo, texto], cli,
   )
-  if (igual) return false
-  await escribirDevolviendo<{ id: number }>(
+  if (igual) return null
+  const nuevo = await escribirDevolviendo<{ id: number }>(
     `insert into documentos (cliente_id, tipo, titulo, fecha, texto, caracteres, archivo_nombre, origen)
      values ($1, 'onboarding', 'Formulario de onboarding (GHL)', $2, $3, $4, $5, 'ghl') returning id`,
     [clienteId, hoyEnArgentina(), texto, texto.length, archivo], cli,
   )
-  return true
+  return nuevo.id
 }
 
 type Consultora = { id: number; nombre: string }
@@ -423,9 +441,19 @@ export type Procesado = {
   clienteId: number | null
   nombre: string | null
   entradaId: number
+  /** El formulario que se guardó en este aviso, para leerlo después y proponer la ficha. */
+  documentoId: number | null
 }
 
-type Desenlace = { resultado: Resultado; motivo: string | null; clienteId: number | null }
+type Desenlace = { resultado: Resultado; motivo: string | null; clienteId: number | null; documentoId?: number | null }
+
+export type OpcionesDelAviso = {
+  /**
+   * De dónde sacar el formulario completo, si no es del webhook. En servicio es
+   * Survey de GHL (`formularioDesdeSurvey`); en las pruebas, lo que haga falta.
+   */
+  formulario?: (aviso: Aviso, cuerpo: unknown) => Promise<LecturaDeSurvey | null>
+}
 
 async function aplicar(cli: PoolClient, aviso: Aviso, evento: Evento): Promise<Desenlace> {
   if (!aviso.contactoId) {
@@ -454,6 +482,7 @@ async function aplicar(cli: PoolClient, aviso: Aviso, evento: Evento): Promise<D
   let ficha: Ficha
   let nueva = false
   let cambio = false
+  let documentoId: number | null = null
   if (encontrada.tipo === 'ninguna') {
     if (!aviso.nombre) {
       return {
@@ -469,7 +498,8 @@ async function aplicar(cli: PoolClient, aviso: Aviso, evento: Evento): Promise<D
   }
 
   if (evento === 'onboarding') {
-    if (await guardarFormulario(cli, ficha.id, aviso)) cambio = true
+    documentoId = await guardarFormulario(cli, ficha.id, aviso)
+    if (documentoId !== null) cambio = true
   }
 
   // La consultora va en los dos eventos: en la asignación es lo único, y en el
@@ -480,12 +510,12 @@ async function aplicar(cli: PoolClient, aviso: Aviso, evento: Evento): Promise<D
       // Lo demás ya quedó guardado: la ficha y el formulario sirven aunque
       // falte la consultora. Pero el aviso no entró entero, y eso se dice.
       const loQueSiEntro = evento === 'onboarding' ? 'La ficha y el formulario se guardaron; falta la consultora. ' : ''
-      return { resultado: 'revisar', motivo: loQueSiEntro + asignada.motivo, clienteId: ficha.id }
+      return { resultado: 'revisar', motivo: loQueSiEntro + asignada.motivo, clienteId: ficha.id, documentoId }
     }
     if (asignada.cambio) cambio = true
   }
 
-  return { resultado: nueva ? 'nuevo' : cambio ? 'actualizado' : 'sin_cambios', motivo: null, clienteId: ficha.id }
+  return { resultado: nueva ? 'nuevo' : cambio ? 'actualizado' : 'sin_cambios', motivo: null, clienteId: ficha.id, documentoId }
 }
 
 function esChoqueDeUnico(error: unknown): boolean {
@@ -503,8 +533,23 @@ function esChoqueDeUnico(error: unknown): boolean {
  * Si falla el registro en `entradas_ghl`, la excepción sube: eso es la base
  * caída, y ahí sí conviene que GHL reintente.
  */
-export async function procesarAviso(cuerpo: unknown, eventoDeLaUrl: string | null): Promise<Procesado> {
+export async function procesarAviso(
+  cuerpo: unknown, eventoDeLaUrl: string | null, opciones: OpcionesDelAviso = {},
+): Promise<Procesado> {
   const aviso = leerAviso(cuerpo, eventoDeLaUrl)
+
+  // El formulario se busca en Survey ANTES de abrir la transacción: es una
+  // llamada a GHL que puede tardar, y no se tiene la base tomada esperándola.
+  let nota: string | null = null
+  if (aviso.evento === 'onboarding' && opciones.formulario) {
+    const lectura = await opciones.formulario(aviso, cuerpo)
+    if (lectura?.ok) {
+      const deSurvey = new Set(lectura.respuestas.map(([p]) => plegado(p)))
+      aviso.respuestas = [...lectura.respuestas, ...aviso.delWorkflow.filter(([p]) => !deSurvey.has(plegado(p)))]
+    } else if (lectura) {
+      nota = `No se pudo leer el formulario de Survey (${lectura.motivo}); se guardó lo que trajo el webhook.`
+    }
+  }
 
   let desenlace: Desenlace
   if (!aviso.evento || !EVENTOS.includes(aviso.evento as Evento)) {
@@ -526,6 +571,9 @@ export async function procesarAviso(cuerpo: unknown, eventoDeLaUrl: string | nul
       desenlace = { resultado: 'error', clienteId: null, motivo: `No se aplicó nada: ${error instanceof Error ? error.message : String(error)}` }
     }
   }
+  // Lo de Survey se dice aunque el aviso haya entrado: si no, nadie se entera
+  // de que el documento tiene ruido porque la clave de GHL venció.
+  if (nota) desenlace = { ...desenlace, motivo: desenlace.motivo ? `${desenlace.motivo} ${nota}` : nota }
 
   const entrada = await escribirDevolviendo<{ id: number }>(
     `insert into entradas_ghl (evento, contacto_id, nombre, email, resultado, motivo, cliente_id, cuerpo)
@@ -533,7 +581,10 @@ export async function procesarAviso(cuerpo: unknown, eventoDeLaUrl: string | nul
     [aviso.evento, aviso.contactoId, aviso.nombre, aviso.email, desenlace.resultado, desenlace.motivo,
      desenlace.clienteId, JSON.stringify(cuerpo ?? null)],
   )
-  return { ...desenlace, nombre: aviso.nombre, entradaId: entrada.id }
+  return {
+    resultado: desenlace.resultado, motivo: desenlace.motivo, clienteId: desenlace.clienteId,
+    nombre: aviso.nombre, entradaId: entrada.id, documentoId: desenlace.documentoId ?? null,
+  }
 }
 
 /**
@@ -580,4 +631,32 @@ export async function ultimasEntradas(limite = 30): Promise<EntradaGhl[]> {
        from entradas_ghl order by creado_en desc, id desc limit $1`,
     [limite],
   )
+}
+
+/**
+ * El link al contacto en GHL, para la ficha. Desde ahí se descarga el PDF del
+ * formulario: GHL lo arma en el momento y sólo para quien tiene sesión, así que
+ * no hay un link al PDF que se pueda guardar.
+ *
+ * La subcuenta sale del último aviso de ese contacto (GHL la manda en cada
+ * uno), así no hace falta guardarla aparte. Si algo falla, no hay link y listo:
+ * es un atajo, no un dato.
+ */
+export async function enlaceAGhl(clienteId: number): Promise<string | null> {
+  try {
+    const dato = await fila<{ contacto: string; subcuenta: string | null }>(
+      `select c.ghl_contacto_id as contacto,
+              (select coalesce(e.cuerpo->'location'->>'id', e.cuerpo->>'location_id', e.cuerpo->>'locationId')
+                 from entradas_ghl e
+                where e.contacto_id = c.ghl_contacto_id
+                order by e.id desc limit 1) as subcuenta
+         from clientes c where c.id = $1 and c.ghl_contacto_id is not null`,
+      [clienteId],
+    )
+    if (!dato?.subcuenta) return null
+    const app = (process.env.GHL_APP_URL || 'https://app.gohighlevel.com').replace(/\/+$/, '')
+    return `${app}/v2/location/${encodeURIComponent(dato.subcuenta)}/contacts/detail/${encodeURIComponent(dato.contacto)}`
+  } catch {
+    return null
+  }
 }

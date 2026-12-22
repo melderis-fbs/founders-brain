@@ -403,6 +403,21 @@ al final.
   `entradas_ghl` y se ve en Importar, en «Lo que llegó de GHL». Lo que quedó para
   revisar o falló avisa en Slack si está `BRAIN_AVISOS_SLACK_URL`.
 
+### El formulario sale de Survey, y la ficha queda propuesta
+
+El webhook de GHL manda **todos** los campos del contacto: respuestas de otros
+formularios, datos de iClosed, la cookie de Facebook, el navegador. Por eso, si
+está `GHL_API_TOKEN`, el formulario se lee de Survey: sólo las preguntas del
+formulario de onboarding y en su orden, lo mismo que el PDF que se baja de GHL.
+Si Survey no contesta, se guarda lo del webhook y el motivo lo dice.
+
+Con el formulario guardado, el modelo lo lee y deja la ficha **propuesta**, como
+el botón «Completar la ficha» pero sin apretarlo. Nada se aplica solo
+(regla 4): la consultora confirma de a una. Corre después de contestarle a GHL.
+
+El PDF no se guarda: GHL lo arma en el momento y sólo para quien tiene sesión.
+La ficha tiene un link **Ver en GHL** al contacto, desde donde se descarga.
+
 El endpoint responde 200 aunque el aviso quede para revisar: reintentarlo no lo
 arregla. Sólo devuelve 500 si no pudo hablar con la base, para que GHL reintente.
 El id de GHL va en `ghl_contacto_id`, aparte de `ref_externa`, que es el

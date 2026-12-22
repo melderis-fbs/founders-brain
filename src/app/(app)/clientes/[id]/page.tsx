@@ -50,6 +50,7 @@ import { documentosDe, fuentesDeLaCartera, listarConsultoras, traerCliente } fro
 import { quienMira } from '@/lib/quien-mira'
 import { ultimoDiagnostico } from '@/lib/diagnosticos'
 import { pendientesDe } from '@/lib/propuestas'
+import { enlaceAGhl } from '@/lib/desde-ghl'
 import { dondeSeCorta, evaluarHitos, faltaCargar, queNecesita } from '@/lib/hitos'
 import { cuandoTermina, desajusteDePlazo, seLePasoElPrograma, semanaEnLaQueVa, semanasQueDura, textoDeSemana } from '@/lib/programa'
 import { hayAlgunaSesionEnLaCartera, listarSesiones } from '@/lib/sesiones'
@@ -128,6 +129,7 @@ export default async function Ficha({
   const hechos = await hechosDe(cliente.id)
   const mesesCargados = await mesesDe(cliente.id)
   const archivos = await archivosDe(cliente.id)
+  const enGhl = await enlaceAGhl(cliente.id)
   const esAdmin = quien?.usuario.rol === 'admin'
   const seVa = esAdmin ? await queSeVaConElCliente(cliente.id) : null
 
@@ -258,6 +260,11 @@ export default async function Ficha({
           <h1>{cliente.nombre}</h1>
           <span className={`chip-estado ${avance.estado}`}>{avance.palabra}</span>
           {seLePasoElPrograma(plazo) ? <span className="chip mal">ya se pasó del programa</span> : null}
+          {enGhl ? (
+            <a className="chip" href={enGhl} target="_blank" rel="noreferrer" title="Abre el contacto en GHL: desde ahí se descarga el PDF del formulario">
+              Ver en GHL ↗
+            </a>
+          ) : null}
         </div>
 
         <div className="datos-clave">
